@@ -1,27 +1,33 @@
+
 server:
   port: 8082
 
 spring:
   application:
     name: donaton-ms-logistica
+
   datasource:
-    url: jdbc:postgresql://100.48.180.247:5432/logistica_db
-    username: postgres
-    password: hola1234
+    url: ${DB_URL:jdbc:postgresql://postgres-donaciones:5432/logistica_db}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
+
   jpa:
     database-platform: org.hibernate.dialect.PostgreSQLDialect
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     show-sql: true
+
   rabbitmq:
-    host: 100.48.180.247
-    port: 5672
-    username: guest
-    password: guest
+    host: ${RABBITMQ_HOST:rabbit1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME}
+    password: ${RABBITMQ_PASSWORD}
     listener:
       simple:
-        acknowledge-mode: manual # Para gestionar ACK manuales o reenvío a DLQ si ocurre un error
+        auto-startup: ${RABBITMQ_LISTENER_AUTO_STARTUP:false}
+        acknowledge-mode: auto
+        default-requeue-rejected: false
 
 app:
   rabbitmq:
@@ -35,4 +41,9 @@ app:
 donaton:
   ms:
     donaciones:
-      url: http://localhost:8081
+      url: ${DONACIONES_URL:http://donaton-ms-donaciones:8081}
+
+logging:
+  level:
+    com.gestionDonaton: DEBUG
+    org.springframework.amqp: INFO

@@ -1,20 +1,24 @@
+
 package com.gestionDonaton.gestion_logistica.service;
 
 import com.gestionDonaton.gestion_logistica.client.DonacionClient;
 import com.gestionDonaton.gestion_logistica.dto.DonacionDTO;
+import com.gestionDonaton.gestion_logistica.dto.DonacionEvent;
 import com.gestionDonaton.gestion_logistica.dto.EnvioRequestDTO;
 import com.gestionDonaton.gestion_logistica.dto.EnvioResponseDTO;
 import com.gestionDonaton.gestion_logistica.entity.Envio;
 import com.gestionDonaton.gestion_logistica.factory.EnvioFactory;
 import com.gestionDonaton.gestion_logistica.repository.EnvioRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import java.time.LocalDateTime;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.util.List;
 import java.util.Optional;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,103 +31,252 @@ class EnvioServiceTest {
     private EnvioRepository envioRepository;
 
     @Mock
-    private EnvioFactory envioFactory;
-
-    @Mock
     private DonacionClient donacionClient;
 
-    @InjectMocks
     private EnvioService envioService;
+
+    @BeforeEach
+    void preparar() {
+        envioService = new EnvioService(
+                envioRepository,
+                new EnvioFactory(),
+                donacionClient
+        );
+    }
 
     @Test
     void planificarEnvio_DeberiaGuardarYRetornarResponse() {
-        // Arrange
-        EnvioRequestDTO request = EnvioRequestDTO.builder().donacionId(1L).build();
-        Envio mockEnvio = Envio.builder()
-                .id(10L).donacionId(1L).centroAcopioOrigen("Origen").destino("Destino")
-                .tipoTransporte("TERRESTRE").estado("EN_PREPARACION").fechaCreacion(LocalDateTime.now())
-                .build();
 
-        when(envioFactory.crearEnvio(any(EnvioRequestDTO.class))).thenReturn(mockEnvio);
-        when(envioRepository.save(any(Envio.class))).thenReturn(mockEnvio);
+        EnvioRequestDTO request = new EnvioRequestDTO();
+        request.setDonacionId(1L);
+        request.setCentroAcopioOrigen("Origen");
+        request.setDestino("Destino");
+        request.setTipoTransporte("TERRESTRE");
 
-        // Act
-        EnvioResponseDTO response = envioService.planificarEnvio(request);
+        simularGuardado();
 
-        // Assert
-        assertThat(response).isNotNull();
+        EnvioResponseDTO response =
+                envioService.planificarEnvio(request);
+
         assertThat(response.getId()).isEqualTo(10L);
-        assertThat(response.getEstado()).isEqualTo("EN_PREPARACION");
-        verify(envioFactory, times(1)).crearEnvio(request);
-        verify(envioRepository, times(1)).save(mockEnvio);
+        assertThat(response.getEstado())
+                .isEqualTo("EN_PREPARACION");
+
+        verify(envioRepository).save(any(Envio.class));
     }
 
     @Test
-    void procesarDonacionesAutomaticas_DeberiaDeterminarTransporteAereoParaMedicamentos() {
-        // Arrange
-        String palabraClave = "medicamento";
-        DonacionDTO donacionMedicamento = DonacionDTO.builder()
-                .id(1L)
-                .nombreObjeto("Caja de Medicamentos paracetamol")
-                .build();
+    void planificarEnvio_DeberiaRechazarDuplicados() {
 
-        Envio mockEnvioAereo = Envio.builder()
-                .id(50L).donacionId(1L).centroAcopioOrigen("Farmacia Central / Hospital")
-                .destino("Zona de Catástrofe - Centro Médico").tipoTransporte("AEREO").estado("EN_PREPARACION")
-                .build();
+        EnvioRequestDTO request = new EnvioRequestDTO();
+        request.setDonacionId(1L);
 
-        when(donacionClient.buscarPorPalabra(palabraClave)).thenReturn(List.of(donacionMedicamento));
-        when(envioFactory.crearEnvio(any(EnvioRequestDTO.class))).thenReturn(mockEnvioAereo);
-        when(envioRepository.save(any(Envio.class))).thenReturn(mockEnvioAereo);
+        when(envioRepository.existsByDonacionId(1L))
+                .thenReturn(true);
 
-        // Act
-        List<EnvioResponseDTO> resultados = envioService.procesarDonacionesAutomaticas(palabraClave);
+        assertThatThrownBy(() ->
+                envioService.planificarEnvio(request))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409");
 
-        // Assert
+        verify(envioRepository, never())
+                .save(any(Envio.class));
+    }
+
+    @Test
+    void procesarDonacionesAutomaticas_DeberiaUsarTransporteAereo() {
+
+        DonacionDTO donacion = new DonacionDTO();
+        donacion.setId(1L);
+        donacion.setNombreObjeto("Caja de medicamentos");
+        donacion.setMonto(10000.0);
+
+        when(donacionClient.buscarPorPalabra("medicamento"))
+                .thenReturn(List.of(donacion));
+
+        simularGuardado();
+
+        List<EnvioResponseDTO> resultados =
+                envioService.procesarDonacionesAutomaticas(
+                        "medicamento"
+                );
+
         assertThat(resultados).hasSize(1);
-        assertThat(resultados.get(0).getTipoTransporte()).isEqualTo("AEREO");
-        assertThat(resultados.get(0).getCentroAcopioOrigen()).isEqualTo("Farmacia Central / Hospital");
-        verify(donacionClient, times(1)).buscarPorPalabra(palabraClave);
+
+        assertThat(resultados.get(0).getTipoTransporte())
+                .isEqualTo("AEREO");
+
+        assertThat(resultados.get(0).getCentroAcopioOrigen())
+                .isEqualTo("Farmacia Central / Hospital");
     }
 
     @Test
-    void actualizarEstado_AEntregado_DeberiaNotificarAlMicroservicioDonaciones() {
-        // Arrange
-        Long envioId = 1L;
-        Long donacionId = 99L;
-        Envio mockEnvioExistente = Envio.builder()
-                .id(envioId).donacionId(donacionId).estado("EN_TRANSITO")
-                .build();
-        Envio mockEnvioActualizado = Envio.builder()
-                .id(envioId).donacionId(donacionId).estado("ENTREGADO")
-                .build();
+    void procesarEventoRabbitMQ_DeberiaRegistrarEnvio() {
 
-        when(envioRepository.findById(envioId)).thenReturn(Optional.of(mockEnvioExistente));
-        when(envioRepository.save(any(Envio.class))).thenReturn(mockEnvioActualizado);
+        DonacionEvent evento = new DonacionEvent(
+                6L,
+                "Donante de prueba",
+                5000.0,
+                "PENDIENTE"
+        );
 
-        // Act
-        EnvioResponseDTO response = envioService.actualizarEstado(envioId, "ENTREGADO");
+        simularGuardado();
 
-        // Assert
-        assertThat(response.getEstado()).isEqualTo("ENTREGADO");
-        // Verificamos que al pasar a ENTREGADO se intente sincronizar mediante Feign
-        verify(donacionClient, times(1)).completarDonacion(donacionId);
-        verify(envioRepository, times(1)).save(mockEnvioExistente);
+        EnvioResponseDTO resultado =
+                envioService.procesarEventoRabbitMQ(evento);
+
+        assertThat(resultado.getId()).isEqualTo(10L);
+
+        assertThat(resultado.getEstado())
+                .isEqualTo("EN_PREPARACION");
+
+        assertThat(resultado.getTipoTransporte())
+                .isEqualTo("TERRESTRE");
+
+        verify(envioRepository).save(any(Envio.class));
     }
 
     @Test
-    void actualizarEstado_DeberiaLanzarException_CuandoEnvioNoExiste() {
-        // Arrange
-        Long idInexistente = 999L;
-        when(envioRepository.findById(idInexistente)).thenReturn(Optional.empty());
+    void procesarEventoRabbitMQ_DeberiaReutilizarEnvioExistente() {
 
-        // Act & Assert
-        assertThatThrownBy(() -> envioService.actualizarEstado(idInexistente, "ENTREGADO"))
-                .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("Envío no encontrado");
+        DonacionEvent evento = new DonacionEvent(
+                6L,
+                "Donante de prueba",
+                5000.0,
+                "PENDIENTE"
+        );
 
-        // Nos aseguramos que nunca intente llamar al cliente Feign ni guardar nada
-        verify(donacionClient, never()).completarDonacion(anyLong());
-        verify(envioRepository, never()).save(any(Envio.class));
+        Envio existente = crearEnvio(
+                20L, 6L, "EN_PREPARACION"
+        );
+
+        when(envioRepository
+                .findFirstByDonacionIdOrderByIdAsc(6L))
+                .thenReturn(Optional.of(existente));
+
+        EnvioResponseDTO resultado =
+                envioService.procesarEventoRabbitMQ(evento);
+
+        assertThat(resultado.getId()).isEqualTo(20L);
+
+        verify(envioRepository, never())
+                .save(any(Envio.class));
+    }
+
+    @Test
+    void procesarEventoRabbitMQ_DeberiaRechazarMontoNegativo() {
+
+        DonacionEvent evento = new DonacionEvent(
+                999L,
+                "Prueba invalida",
+                -5000.0,
+                "PENDIENTE"
+        );
+
+        assertThatThrownBy(() ->
+                envioService.procesarEventoRabbitMQ(evento))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Evento de donacion invalido");
+
+        verify(envioRepository, never())
+                .save(any(Envio.class));
+    }
+
+    @Test
+    void actualizarEstado_DeberiaNotificarADonaciones() {
+
+        Envio envio = crearEnvio(
+                1L, 99L, "EN_TRANSITO"
+        );
+
+        when(envioRepository.findById(1L))
+                .thenReturn(Optional.of(envio));
+
+        when(envioRepository.save(any(Envio.class)))
+                .thenAnswer(invocation ->
+                        invocation.getArgument(0));
+
+        EnvioResponseDTO response =
+                envioService.actualizarEstado(1L, "ENTREGADO");
+
+        assertThat(response.getEstado())
+                .isEqualTo("ENTREGADO");
+
+        verify(donacionClient).completarDonacion(99L);
+        verify(envioRepository).save(envio);
+    }
+
+    @Test
+    void actualizarEstado_DeberiaFallarSiNoExiste() {
+
+        when(envioRepository.findById(999L))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() ->
+                envioService.actualizarEstado(999L, "ENTREGADO"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("404");
+
+        verify(donacionClient, never())
+                .completarDonacion(anyLong());
+
+        verify(envioRepository, never())
+                .save(any(Envio.class));
+    }
+
+    @Test
+    void actualizarEstado_NoDeberiaGuardarSiFallaFeign() {
+
+        Envio envio = crearEnvio(
+                1L, 99L, "EN_TRANSITO"
+        );
+
+        when(envioRepository.findById(1L))
+                .thenReturn(Optional.of(envio));
+
+        doThrow(new RuntimeException("Error de conexion"))
+                .when(donacionClient)
+                .completarDonacion(99L);
+
+        assertThatThrownBy(() ->
+                envioService.actualizarEstado(1L, "ENTREGADO"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("502");
+
+        assertThat(envio.getEstado())
+                .isEqualTo("EN_TRANSITO");
+
+        verify(envioRepository, never())
+                .save(any(Envio.class));
+    }
+
+    private void simularGuardado() {
+
+        when(envioRepository.save(any(Envio.class)))
+                .thenAnswer(invocation -> {
+
+                    Envio envio = invocation.getArgument(0);
+                    envio.setId(10L);
+
+                    return envio;
+                });
+    }
+
+    private Envio crearEnvio(
+            Long id,
+            Long donacionId,
+            String estado
+    ) {
+
+        Envio envio = new Envio();
+
+        envio.setId(id);
+        envio.setDonacionId(donacionId);
+        envio.setCentroAcopioOrigen("Bodega General");
+        envio.setDestino("Punto de Acopio");
+        envio.setTipoTransporte("TERRESTRE");
+        envio.setEstado(estado);
+
+        return envio;
     }
 }
